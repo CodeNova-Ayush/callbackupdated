@@ -607,10 +607,8 @@ export default function BuilderPage(props: { params: Promise<{ resumeId: string 
 
   const handleDownloadLocalFile = (format: 'html' | 'txt' | 'json' = 'html', forceSkipAuth = false) => {
     if (!forceSkipAuth && !checkIsAuthenticated()) {
-      setAuthModalTitle('Save & Download');
-      setAuthModalSubtitle('Sign in or create a free account to download.');
-      setPendingAction(() => () => handleDownloadLocalFile(format, true));
-      setIsAuthModalOpen(true);
+      const redirectUrl = encodeURIComponent(`${window.location.pathname}?auto_download=true&format=${format}`);
+      router.push(`/sign-in?redirect_url=${redirectUrl}`);
       return;
     }
 
@@ -780,10 +778,8 @@ ${skills.join(', ')}
 
   const handleExportPDF = async (forceSkipAuth = false) => {
     if (!forceSkipAuth && !checkIsAuthenticated()) {
-      setAuthModalTitle('Save & Download');
-      setAuthModalSubtitle('Sign in or create a free account to download.');
-      setPendingAction(() => () => handleExportPDF(true));
-      setIsAuthModalOpen(true);
+      const redirectUrl = encodeURIComponent(`${window.location.pathname}?auto_download=true`);
+      router.push(`/sign-in?redirect_url=${redirectUrl}`);
       return;
     }
 
@@ -2454,10 +2450,8 @@ ${skills.join(', ')}
                   };
 
                   if (!checkIsAuthenticated()) {
-                    setAuthModalTitle('Save & Print Your Resume');
-                    setAuthModalSubtitle('Create a free account or sign in to print and export your resume.');
-                    setPendingAction(() => () => triggerPrint());
-                    setIsAuthModalOpen(true);
+                    const redirectUrl = encodeURIComponent(`${window.location.pathname}?auto_download=true&action=print`);
+                    router.push(`/sign-in?redirect_url=${redirectUrl}`);
                     return;
                   }
                   triggerPrint();
@@ -2473,10 +2467,8 @@ ${skills.join(', ')}
                 type="button"
                 onClick={() => {
                   if (!checkIsAuthenticated()) {
-                    setAuthModalTitle('Export Resume Data');
-                    setAuthModalSubtitle('Create a free account or sign in to export your resume data file.');
-                    setPendingAction(() => () => handleDownloadLocalFile('json', true));
-                    setIsAuthModalOpen(true);
+                    const redirectUrl = encodeURIComponent(`${window.location.pathname}?auto_download=true&format=json`);
+                    router.push(`/sign-in?redirect_url=${redirectUrl}`);
                     return;
                   }
                   handleDownloadLocalFile('json');

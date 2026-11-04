@@ -20,6 +20,7 @@
     "seed": "npx tsx prisma/seed.ts"
   },
   "dependencies": {
+    "@clerk/nextjs": "^7.9.24",
     "@prisma/client": "^5.22.0",
     "better-auth": "^1.7.14",
     "clsx": "^2.1.1",

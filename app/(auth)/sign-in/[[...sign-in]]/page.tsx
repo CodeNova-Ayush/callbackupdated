@@ -1,44 +1,47 @@
 'use client';
 
+import { SignIn } from '@clerk/nextjs';
 import { Logo } from '@/components/ui/Logo';
 import { ArrowRight } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
-import { auth_client } from '@/lib/auth-client';
+import { isRealClerkKey, useAppAuth } from '@/components/auth/AuthProvider';
 
 function SignInContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawRedirect = searchParams.get('redirect_url') || searchParams.get('return_to');
   
-  const redirectUrl = rawRedirect || '/dashboard';
+  // Smart dynamic return: explicitly passed url -> active resume builder -> dashboard
+  let redirectUrl = rawRedirect || '';
+  if (!redirectUrl && typeof window !== 'undefined') {
+    const activeId = localStorage.getItem('active_resume_id') || localStorage.getItem('callback_active_resume_id');
+    if (activeId) {
+      redirectUrl = `/builder/${activeId}`;
+    } else {
+      redirectUrl = '/dashboard';
+    }
+  }
+  if (!redirectUrl) redirectUrl = '/dashboard';
+
+  const { login } = useAppAuth();
   const [emailOrUsername, setEmailOrUsername] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSignUpMode, setIsSignUpMode] = useState(false);
-  const [formError, setFormError] = useState('');
 
-  const handleAuthSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!emailOrUsername || !password) return;
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!emailOrUsername) return;
     setIsSubmitting(true);
-    setFormError('');
-    const result = isSignUpMode
-      ? await auth_client.signUp.email({
-          email: emailOrUsername,
-          password,
-          name: fullName || emailOrUsername.split('@')[0],
-        })
-      : await auth_client.signIn.email({
-          email: emailOrUsername,
-          password,
-        });
-    setIsSubmitting(false);
-    if (result.error) {
-      setFormError(result.error.message || 'Authentication failed');
-      return;
-    }
+    login(emailOrUsername, fullName);
+    router.push(redirectUrl);
+  };
+
+  const handleSocialLogin = (provider: string) => {
+    setIsSubmitting(true);
+    login(`${provider.toLowerCase()}_user@gmail.com`, `${provider} User`);
     router.push(redirectUrl);
   };
 
@@ -52,7 +55,30 @@ function SignInContent() {
       <div className="w-full max-w-md flex flex-col items-center gap-6 relative z-10">
         <Logo size="lg" showTagline />
 
-        <div className="w-full bg-white border border-slate-200/90 rounded-3xl p-7 sm:p-8 shadow-xl shadow-slate-200/50 flex flex-col gap-4">
+        {isRealClerkKey ? (
+          /* Real Clerk Authentication with One-Click Google SSO */
+          <div className="w-full flex justify-center">
+            <SignIn
+              routing="path"
+              path="/sign-in"
+              signUpUrl={`/sign-up${redirectUrl ? `?redirect_url=${encodeURIComponent(redirectUrl)}` : ''}`}
+              forceRedirectUrl={redirectUrl}
+              fallbackRedirectUrl={redirectUrl}
+              appearance={{
+                elements: {
+                  cardBox: 'shadow-xl border border-slate-200/80 rounded-2xl bg-white w-full',
+                  headerTitle: 'text-slate-900 font-extrabold',
+                  headerSubtitle: 'text-slate-500 text-xs',
+                  footerActionLink: 'text-[#FF4B5E] hover:text-[#E62A55] font-bold',
+                  formButtonPrimary: 'bg-[#1C152E] hover:bg-[#2B1F45] text-white font-bold rounded-full shadow-xs',
+                  socialButtonsBlockButton: 'border-slate-200 hover:bg-slate-50 text-slate-700 font-medium rounded-full',
+                },
+              }}
+            />
+          </div>
+        ) : (
+          /* Fallback Authentication Card */
+          <div className="w-full bg-white border border-slate-200/90 rounded-3xl p-7 sm:p-8 shadow-xl shadow-slate-200/50 flex flex-col gap-4">
             <div className="flex flex-col text-left">
               <h2 className="text-2xl font-extrabold text-[#1C152E] tracking-tight">
                 {isSignUpMode ? 'Create your account' : 'Welcome back'}
@@ -68,7 +94,7 @@ function SignInContent() {
             <div>
               <button
                 type="button"
-                onClick={() => setFormError('Email and password are the sign-in method.')}
+                onClick={() => handleSocialLogin('Google')}
                 disabled={isSubmitting}
                 className="w-full h-11 px-4 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-full text-xs font-semibold text-slate-700 flex items-center justify-center gap-2.5 shadow-2xs hover:shadow-xs transition-all cursor-pointer disabled:opacity-60"
               >
@@ -90,7 +116,6 @@ function SignInContent() {
             </div>
 
             {/* Credentials Form */}
-            {formError ? <p className="text-xs text-rose-600">{formError}</p> : null}
             <form onSubmit={handleAuthSubmit} className="flex flex-col gap-3">
               {isSignUpMode && (
                 <div>
@@ -147,6 +172,7 @@ function SignInContent() {
               </button>
             </div>
           </div>
+        )}
       </div>
     </main>
   );

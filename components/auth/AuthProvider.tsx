@@ -1,46 +1,56 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { createContext, useContext, useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useUser as useClerkUser, useClerk } from '@clerk/nextjs';
 import { auth_client } from '@/lib/auth-client';
-import { clear_legacy_cover_letter_keys, read_legacy_cover_letters } from '@/lib/client-cover-letter-store';
-import { clear_legacy_resume_keys, read_legacy_resumes } from '@/lib/client-resume-store';
+import { clear_legacy_cover_letter_keys } from '@/lib/client-cover-letter-store';
+import { clear_legacy_resume_keys } from '@/lib/client-resume-store';
 
-const map_user = (session_user: { id: string; name: string; email: string; image?: string | null } | undefined) => {
-  if (!session_user) return null;
-  const parts = session_user.name.split(' ');
-  return {
-    id: session_user.id,
-    fullName: session_user.name,
-    firstName: parts[0] || session_user.name,
-    lastName: parts.slice(1).join(' '),
-    primaryEmailAddress: { emailAddress: session_user.email },
-    imageUrl: session_user.image || '',
-  };
-};
+const rawKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || '';
+export const isRealClerkKey = Boolean(
+  rawKey &&
+  rawKey.startsWith('pk_') &&
+  !rawKey.includes('callback.ai') &&
+  !rawKey.includes('your_clerk') &&
+  rawKey !== 'pk_test_Y2xlcmsuY2FsbGJhY2suYWkk'
+);
 
-const migrate_legacy_workspace = async () => {
-  const resumes = read_legacy_resumes();
-  const coverLetters = read_legacy_cover_letters();
-  if (resumes.length === 0 && coverLetters.length === 0) return;
-  const response = await fetch('/api/workspace/import-local', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ resumes, coverLetters }),
-  });
-  if (response.ok) {
-    clear_legacy_resume_keys();
-    clear_legacy_cover_letter_keys();
-    localStorage.removeItem('is_authenticated');
-    localStorage.removeItem('user_name');
-    localStorage.removeItem('user_email');
-  }
-};
+export interface AppUser {
+  id: string;
+  fullName: string;
+  firstName: string;
+  lastName: string;
+  primaryEmailAddress: { emailAddress: string };
+  imageUrl: string;
+}
 
-const cached_profile_prefixes = ['callback_ai_saved_resume_', 'active_resume_data', 'active_candidate_name', 'is_authenticated', 'user_name', 'user_email'];
+interface AuthContextType {
+  isSignedIn: boolean;
+  isLoaded: boolean;
+  user: AppUser | null;
+  signOut: (options?: { redirectUrl?: string }) => Promise<void>;
+  login: (userIdentifier: string, name?: string) => void;
+}
 
-// Resume content cached in the browser must not outlive the session on a shared machine.
-const clear_cached_profile = () => {
+const AuthContext = createContext<AuthContextType>({
+  isSignedIn: false,
+  isLoaded: true,
+  user: null,
+  signOut: async () => {},
+  login: () => {},
+});
+
+const cached_profile_prefixes = [
+  'callback_ai_saved_resume_',
+  'active_resume_data',
+  'active_candidate_name',
+  'is_authenticated',
+  'user_name',
+  'user_email',
+];
+
+export const clear_cached_profile = () => {
   if (typeof window === 'undefined') return;
   clear_legacy_resume_keys();
   clear_legacy_cover_letter_keys();
@@ -49,49 +59,170 @@ const clear_cached_profile = () => {
     .forEach((key) => localStorage.removeItem(key));
 };
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const { data: session } = auth_client.useSession();
+export function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
+  const { user: clerkUser, isLoaded, isSignedIn } = useClerkUser();
+  const { signOut: clerkSignOut } = useClerk();
+
+  const mappedUser: AppUser | null = isSignedIn && clerkUser
+    ? {
+        id: clerkUser.id,
+        fullName:
+          [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(' ') ||
+          clerkUser.username ||
+          'Candidate',
+        firstName: clerkUser.firstName || 'Candidate',
+        lastName: clerkUser.lastName || '',
+        primaryEmailAddress: {
+          emailAddress: clerkUser.primaryEmailAddress?.emailAddress || '',
+        },
+        imageUrl: clerkUser.imageUrl || '',
+      }
+    : null;
+
+  const handleSignOut = async (options?: { redirectUrl?: string }) => {
+    clear_cached_profile();
+    await clerkSignOut({ redirectUrl: options?.redirectUrl || '/' });
+  };
+
+  return (
+    <AuthContext.Provider
+      value={{
+        isLoaded,
+        isSignedIn: Boolean(isSignedIn),
+        user: mappedUser,
+        signOut: handleSignOut,
+        login: () => {},
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function FallbackAuthProvider({ children }: { children: React.ReactNode }) {
+  const { data: session, isPending } = auth_client.useSession();
+  const [localUser, setLocalUser] = useState<AppUser | null>(null);
+  const [isLocalLoaded, setIsLocalLoaded] = useState(false);
+
   useEffect(() => {
-    if (session?.user) {
-      migrate_legacy_workspace().catch((error) => {
-        console.error('Legacy workspace import failed:', error);
-      });
+    if (typeof window !== 'undefined') {
+      const isAuth = localStorage.getItem('is_authenticated') === 'true';
+      const storedName = localStorage.getItem('user_name');
+      const storedEmail = localStorage.getItem('user_email');
+      if (isAuth && storedEmail) {
+        const parts = (storedName || 'Candidate').split(' ');
+        setLocalUser({
+          id: 'user_' + storedEmail.split('@')[0],
+          fullName: storedName || 'Candidate',
+          firstName: parts[0] || 'Candidate',
+          lastName: parts.slice(1).join(' '),
+          primaryEmailAddress: { emailAddress: storedEmail },
+          imageUrl: '',
+        });
+      }
+      setIsLocalLoaded(true);
     }
-  }, [session?.user?.id]);
-  return <>{children}</>;
+  }, []);
+
+  let activeUser: AppUser | null = null;
+  let activeSignedIn = false;
+
+  if (session?.user) {
+    const parts = session.user.name.split(' ');
+    activeUser = {
+      id: session.user.id,
+      fullName: session.user.name,
+      firstName: parts[0] || session.user.name,
+      lastName: parts.slice(1).join(' '),
+      primaryEmailAddress: { emailAddress: session.user.email },
+      imageUrl: session.user.image || '',
+    };
+    activeSignedIn = true;
+  } else if (localUser) {
+    activeUser = localUser;
+    activeSignedIn = true;
+  }
+
+  const handleSignOut = async (options?: { redirectUrl?: string }) => {
+    clear_cached_profile();
+    try {
+      await auth_client.signOut();
+    } catch (e) {
+      // Ignore
+    }
+    setLocalUser(null);
+    if (options?.redirectUrl && typeof window !== 'undefined') {
+      window.location.href = options.redirectUrl;
+    }
+  };
+
+  const handleLogin = (userIdentifier: string, name?: string) => {
+    const finalName = name || userIdentifier.split('@')[0].replace(/[._-]/g, ' ') || 'Candidate';
+    const capName = finalName.charAt(0).toUpperCase() + finalName.slice(1);
+    const email = userIdentifier.includes('@') ? userIdentifier : `${userIdentifier}@candidate.ai`;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('is_authenticated', 'true');
+      localStorage.setItem('user_name', capName);
+      localStorage.setItem('user_email', email);
+    }
+    const parts = capName.split(' ');
+    setLocalUser({
+      id: 'user_' + email.split('@')[0],
+      fullName: capName,
+      firstName: parts[0],
+      lastName: parts.slice(1).join(' '),
+      primaryEmailAddress: { emailAddress: email },
+      imageUrl: '',
+    });
+  };
+
+  return (
+    <AuthContext.Provider
+      value={{
+        isLoaded: !isPending && isLocalLoaded,
+        isSignedIn: activeSignedIn,
+        user: activeUser,
+        signOut: handleSignOut,
+        login: handleLogin,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  if (isRealClerkKey) {
+    return <ClerkAuthProvider>{children}</ClerkAuthProvider>;
+  }
+  return <FallbackAuthProvider>{children}</FallbackAuthProvider>;
 }
 
 export function useAppAuth() {
-  const { data: session, isPending } = auth_client.useSession();
-  const user = map_user(session?.user);
+  const ctx = useContext(AuthContext);
   return {
-    isLoaded: !isPending,
-    isSignedIn: Boolean(session?.user),
-    userId: user?.id || null,
-    sessionId: session?.session?.id || null,
-    signOut: async (options?: { redirectUrl?: string }) => {
-      await auth_client.signOut();
-      clear_cached_profile();
-      if (options?.redirectUrl && typeof window !== 'undefined') {
-        window.location.href = options.redirectUrl;
-      }
-    },
+    isLoaded: ctx.isLoaded,
+    isSignedIn: ctx.isSignedIn,
+    userId: ctx.user?.id || null,
+    sessionId: ctx.isSignedIn ? 'sess_active' : null,
+    signOut: ctx.signOut,
+    login: ctx.login,
     getToken: async () => null,
   };
 }
 
 export function useAppUser() {
-  const { data: session, isPending } = auth_client.useSession();
+  const ctx = useContext(AuthContext);
   return {
-    isLoaded: !isPending,
-    isSignedIn: Boolean(session?.user),
-    user: map_user(session?.user),
+    isLoaded: ctx.isLoaded,
+    isSignedIn: ctx.isSignedIn,
+    user: ctx.user,
+    login: ctx.login,
   };
 }
 
 export const useUser = useAppUser;
 export const useAuth = useAppAuth;
-export const isRealClerkKey = false;
 
 export function UserButton({ afterSignOutUrl = '/' }: { afterSignOutUrl?: string }) {
   const { isSignedIn, signOut } = useAppAuth();
@@ -110,7 +241,12 @@ export function UserButton({ afterSignOutUrl = '/' }: { afterSignOutUrl?: string
   }
 
   const initials = user?.fullName
-    ? user.fullName.split(' ').map((part: string) => part[0]).join('').slice(0, 2).toUpperCase()
+    ? user.fullName
+        .split(' ')
+        .map((n: string) => n[0])
+        .join('')
+        .slice(0, 2)
+        .toUpperCase()
     : 'U';
 
   return (
@@ -118,23 +254,33 @@ export function UserButton({ afterSignOutUrl = '/' }: { afterSignOutUrl?: string
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="w-8 h-8 rounded-full bg-[#1C152E] text-white flex items-center justify-center font-bold text-xs shadow-xs hover:ring-2 hover:ring-[#1C152E]/20 transition-all cursor-pointer"
+        className="w-8 h-8 rounded-full bg-[#1C152E] text-white flex items-center justify-center font-bold text-xs shadow-xs hover:ring-2 hover:ring-[#1C152E]/20 transition-all cursor-pointer overflow-hidden"
       >
-        {initials}
+        {user?.imageUrl ? (
+          <img src={user.imageUrl} alt={user.fullName} className="w-full h-full object-cover" />
+        ) : (
+          <span>{initials}</span>
+        )}
       </button>
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-48 bg-white rounded-2xl shadow-xl border border-slate-200 py-2 z-50">
+        <div className="absolute right-0 mt-2 w-48 bg-white rounded-2xl shadow-xl border border-slate-200 py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
           <div className="px-3 py-1.5 border-b border-slate-100">
             <p className="text-xs font-bold text-slate-800">{user?.fullName || 'Candidate'}</p>
-            <p className="text-[10px] text-slate-400 truncate">{user?.primaryEmailAddress?.emailAddress}</p>
+            <p className="text-[10px] text-slate-400 truncate">
+              {user?.primaryEmailAddress?.emailAddress || ''}
+            </p>
           </div>
-          <Link href="/dashboard" onClick={() => setIsOpen(false)} className="block px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 font-medium">
+          <Link
+            href="/dashboard"
+            onClick={() => setIsOpen(false)}
+            className="block px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 font-medium"
+          >
             Dashboard
           </Link>
           <button
             type="button"
             onClick={async () => {
-              await signOut();
+              if (signOut) await signOut();
               setIsOpen(false);
               window.location.href = afterSignOutUrl;
             }}

@@ -276,8 +276,8 @@ export default function CoverLetterEditorPage() {
   // High-Fidelity Vector PDF Export + Direct Client-Side Download Fallback
   const handleExportPDF = async (forceSkipAuth = false) => {
     if (!forceSkipAuth && !checkIsAuthenticated()) {
-      setPendingAction(() => () => handleExportPDF(true));
-      setIsAuthModalOpen(true);
+      const redirectUrl = encodeURIComponent(`${window.location.pathname}?auto_download=true`);
+      router.push(`/sign-in?redirect_url=${redirectUrl}`);
       return;
     }
 
